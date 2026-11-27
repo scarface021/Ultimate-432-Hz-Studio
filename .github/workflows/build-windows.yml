@@ -1,0 +1,70 @@
+name: Build Windows EXE
+
+on:
+	workflow_dispatch:
+	push:
+		branches: [ main ]
+
+jobs:
+	build:
+		runs-on: windows-latest
+		steps:
+			- uses: actions/checkout@v4
+
+			- name: Setup MSVC
+				uses: ilammy/msvc-dev-cmd@v1
+				with:
+					arch: x64
+
+			- name: Get vcpkg
+				shell: pwsh
+				run: |
+					git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
+					C:\vcpkg\bootstrap-vcpkg.bat
+
+			- name: Restore dependency cache
+				uses: actions/cache/restore@v4
+				id: depcache
+				with:
+					path: C:\vcpkg\installed
+					key: vcpkg-deps-v1
+
+			- name: Install dependencies
+				shell: pwsh
+				run: C:\vcpkg\vcpkg.exe install qtbase:x64-windows rubberband:x64-windows libsndfile:x64-windows
+
+			- name: Save dependency cache
+				if: steps.depcache.outputs.cache-hit != 'true'
+				uses: actions/cache/save@v4
+				with:
+					path: C:\vcpkg\installed
+					key: vcpkg-deps-v1
+
+			- name: Configure
+				shell: pwsh
+				run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows
+
+			- name: Build
+				shell: pwsh
+				run: cmake --build build
+
+			- name: Package
+				shell: pwsh
+				run: |
+					New-Item -ItemType Directory -Force dist | Out-Null
+					Copy-Item build\Pitch432Pro.exe dist\
+					Copy-Item C:\vcpkg\installed\x64-windows\bin\*.dll dist\ -ErrorAction SilentlyContinue
+					$dep = Get-ChildItem C:\vcpkg\installed\x64-windows\tools -Recurse -Filter windeployqt.exe | Select-Object -First 1
+					if ($dep) { & $dep.FullName --release --no-translations dist\Pitch432Pro.exe }
+					if (-not (Test-Path dist\platforms\qwindows.dll)) {
+						$qw = Get-ChildItem C:\vcpkg\installed\x64-windows -Recurse -Filter qwindows.dll | Where-Object { $_.FullName -notmatch 'debug' } | Select-Object -First 1
+						New-Item -ItemType Directory -Force dist\platforms | Out-Null
+						Copy-Item $qw.FullName dist\platforms\
+					}
+					exit 0
+
+			- name: Upload
+				uses: actions/upload-artifact@v4
+				with:
+					name: Pitch432Pro-Windows-x64
+					path: dist
